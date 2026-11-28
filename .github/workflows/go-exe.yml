@@ -394,7 +394,7 @@ jobs:
             .build/release/tomiya-code-atlas-windows-x64.zip
             .build/release/SHA256SUMS.txt
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 90
 
       - name: provenance作成用artifactを保存
         if: github.event_name != 'pull_request' && github.repository == 'tomiya7688/tomiya_code_atlas'

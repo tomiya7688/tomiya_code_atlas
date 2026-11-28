@@ -86,7 +86,7 @@ def test_windows_distribution_is_attested_after_smoke_checks() -> None:
         ".build/release/tomiya-code-atlas-windows-x64.zip",
         ".build/release/SHA256SUMS.txt",
     ]
-    assert pr_upload["with"]["retention-days"] == 7
+    assert pr_upload["with"]["retention-days"] == 90
     assert build_steps[package_index]["run"] == (
         "python scripts/build/package_windows_distribution.py"
     )
