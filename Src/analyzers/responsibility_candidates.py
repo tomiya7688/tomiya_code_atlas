@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import re
 from collections import defaultdict
+from heapq import heappop, heappush
 
 from Src.analyzers.ir import CodeEntity, EntityKind, ModuleIR
 from Src.analyzers.ir_queries import qualified_name
@@ -44,8 +44,8 @@ _ACTION_DOMAINS = {
 #     _first_name_token: snake_caseやcamelCaseの先頭操作語を返す
 #   ],
 #   処理: [
-#     1: 大文字境界を空白へ変換する,
-#     2: 英数字以外で分割する,
+#     1: 最初のASCII英数字の連続区間を見つける,
+#     2: 先頭からcamelCaseまたはacronymの境界まで走査する,
 #     3: 先頭tokenを小文字で返す
 #   ],
 #   引数: [
@@ -56,10 +56,40 @@ _ACTION_DOMAINS = {
 #   ]
 # }
 def _first_name_token(method_name: str) -> str:
-    separated = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", method_name)
-    separated = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", separated)
-    tokens = re.findall(r"[A-Za-z0-9]+", separated)
-    return tokens[0].lower() if tokens else ""
+    name_length = len(method_name)
+    start = 0
+    while start < name_length and not (
+        "A" <= method_name[start] <= "Z"
+        or "a" <= method_name[start] <= "z"
+        or "0" <= method_name[start] <= "9"
+    ):
+        start += 1
+    if start == name_length:
+        return ""
+
+    end = start + 1
+    while end < name_length:
+        character = method_name[end]
+        if not (
+            "A" <= character <= "Z"
+            or "a" <= character <= "z"
+            or "0" <= character <= "9"
+        ):
+            break
+        previous = method_name[end - 1]
+        next_character = method_name[end + 1] if end + 1 < name_length else ""
+        camel_boundary = "A" <= character <= "Z" and (
+            "a" <= previous <= "z" or "0" <= previous <= "9"
+        )
+        acronym_boundary = (
+            "A" <= character <= "Z"
+            and "A" <= previous <= "Z"
+            and "a" <= next_character <= "z"
+        )
+        if camel_boundary or acronym_boundary:
+            break
+        end += 1
+    return method_name[start:end].lower()
 
 
 # {
@@ -87,27 +117,44 @@ def detect_responsibility_candidates(
     if minimum_domains < 2:
         raise ValueError("minimum_domains must be >= 2")
 
-    classes_by_name: dict[str, list[CodeEntity]] = defaultdict(list)
-    for entity in module.entities:
+    class_entries: dict[str, list[tuple[int, CodeEntity]]] = defaultdict(list)
+    method_entries: list[tuple[int, int, CodeEntity]] = []
+    for index, entity in enumerate(module.entities):
         if entity.kind is EntityKind.CLASS:
-            classes_by_name[qualified_name(entity)].append(entity)
+            class_entries[qualified_name(entity)].append((index, entity))
+        elif entity.kind is EntityKind.METHOD and entity.parent is not None:
+            method_entries.append((entity.line, index, entity))
 
     methods_by_class: dict[tuple[str, int], list[tuple[str, str]]] = defaultdict(list)
     # Parser固有情報ではなく、Common IRのmethod名とownerだけを分類根拠にする。
-    for entity in module.entities:
-        if entity.kind != EntityKind.METHOD or entity.parent is None:
-            continue
+    ordered_classes = sorted(
+        (
+            (class_entity.line, index, class_name, class_entity)
+            for class_name, entries in class_entries.items()
+            for index, class_entity in entries
+        ),
+        key=lambda item: (item[0], item[1]),
+    )
+    # 開始行順にactive classを追加し、宣言順heapの先頭からownerを選ぶ。
+    active_classes: dict[str, list[tuple[int, int, CodeEntity]]] = defaultdict(list)
+    next_class = 0
+    for line, _, entity in sorted(method_entries, key=lambda item: (item[0], item[1])):
+        while (
+            next_class < len(ordered_classes) and ordered_classes[next_class][0] <= line
+        ):
+            _, class_index, class_name, class_entity = ordered_classes[next_class]
+            heappush(
+                active_classes[class_name],
+                (class_index, class_entity.end_line, class_entity),
+            )
+            next_class += 1
         domain = _ACTION_DOMAINS.get(_first_name_token(entity.name))
         if domain is not None:
-            owner = next(
-                (
-                    class_entity
-                    for class_entity in classes_by_name.get(entity.parent, ())
-                    if class_entity.line <= entity.line <= class_entity.end_line
-                ),
-                None,
-            )
-            if owner is not None:
+            owners = active_classes.get(entity.parent, [])
+            while owners and owners[0][1] < line:
+                heappop(owners)
+            if owners:
+                owner = owners[0][2]
                 class_identity = (qualified_name(owner), owner.line)
                 methods_by_class[class_identity].append((domain, entity.name))
 

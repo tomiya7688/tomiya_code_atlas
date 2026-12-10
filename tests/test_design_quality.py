@@ -1,11 +1,28 @@
 import pytest
 
+from Src.analyzers.responsibility_candidates import _first_name_token
 from Src.evaluators.design_quality import (
     DesignQualityThresholds,
     evaluate_design_quality,
 )
 from Src.languages.python import PythonLanguageAdapter
 from Src.renderers.design_quality_markdown import render_design_quality_markdown
+
+
+@pytest.mark.parametrize(
+    ("method_name", "expected"),
+    [
+        ("load_source", "load"),
+        ("loadSource", "load"),
+        ("HTTPResponse", "http"),
+        ("_validateInput", "validate"),
+        ("---", ""),
+    ],
+)
+def test_first_name_token_preserves_snake_camel_and_acronym_prefixes(
+    method_name, expected
+):
+    assert _first_name_token(method_name) == expected
 
 
 def _report(source: str, **thresholds):
