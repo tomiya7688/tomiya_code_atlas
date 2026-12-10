@@ -4,22 +4,58 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from Src.analyzers.call_sequence import build_sequence_relation_graph, resolve_call_sequences
+from Src.analyzers.call_sequence import (
+    build_sequence_relation_graph,
+    resolve_call_sequences,
+)
 from Src.analyzers.class_relations import build_class_relation_graph
 from Src.analyzers.graph_metrics import cyclic_strongly_connected_components
 from Src.analyzers.ir import ModuleIR
 from Src.analyzers.partition import GraphPartition, partition_graph
+from Src.analyzers.responsibility_candidates import detect_responsibility_candidates
 from Src.models.design_quality import DesignFinding, DesignMetric, DesignQualityReport
+from Src.models.responsibility import ResponsibilityCandidate
 
 
+# {
+#   責務: [
+#     DesignQualityThresholds: 構造評価と責務候補の判定しきい値を保持する
+#   ],
+#   フィールド: [
+#     high_fan_in: hub候補に必要な被参照数,
+#     high_fan_out: hub候補に必要な参照数,
+#     large_series: large-series候補に必要なnode数,
+#     high_cross_series_ratio: series間edge比率の上限,
+#     responsibility_domains: 候補に必要な異なる責務領域数
+#   ]
+# }
 @dataclass(frozen=True, slots=True)
 class DesignQualityThresholds:
     high_fan_in: int = 3
     high_fan_out: int = 5
     large_series: int = 8
     high_cross_series_ratio: float = 0.25
+    responsibility_domains: int = 2
 
 
+# {
+#   責務: [
+#     evaluate_design_quality: Common IRの構造上の根拠を評価レポートへまとめる
+#   ],
+#   処理: [
+#     1: しきい値の範囲を検証する,
+#     2: call/class graphのmetricsと既存findingを作る,
+#     3: 責務候補をreview用findingへ変換する,
+#     4: 決定的な評価レポートを返す
+#   ],
+#   引数: [
+#     module: 言語adapterが生成したCommon IR,
+#     thresholds: 構造評価に適用する任意のしきい値
+#   ],
+#   戻り値: [
+#     report: metricsとfindingsを持つ設計品質レポート
+#   ]
+# }
 def evaluate_design_quality(
     module: ModuleIR,
     *,
@@ -28,15 +64,24 @@ def evaluate_design_quality(
     """Evaluate structural evidence without depending on language ASTs or renderers."""
 
     thresholds = thresholds or DesignQualityThresholds()
-    if min(thresholds.high_fan_in, thresholds.high_fan_out, thresholds.large_series) < 1:
+    if (
+        min(thresholds.high_fan_in, thresholds.high_fan_out, thresholds.large_series)
+        < 1
+    ):
         raise ValueError("design quality integer thresholds must be >= 1")
+    if thresholds.responsibility_domains < 2:
+        raise ValueError("responsibility_domains must be >= 2")
     if not 0.0 <= thresholds.high_cross_series_ratio <= 1.0:
         raise ValueError("high_cross_series_ratio must be between 0 and 1")
 
     call_graph = build_sequence_relation_graph(module, resolve_call_sequences(module))
     class_graph = build_class_relation_graph(module)
-    call_partition = partition_graph(call_graph, fan_in_threshold=thresholds.high_fan_in)
-    class_partition = partition_graph(class_graph, fan_in_threshold=thresholds.high_fan_in)
+    call_partition = partition_graph(
+        call_graph, fan_in_threshold=thresholds.high_fan_in
+    )
+    class_partition = partition_graph(
+        class_graph, fan_in_threshold=thresholds.high_fan_in
+    )
 
     call_fan_in = call_graph.fan_in()
     call_fan_out = call_graph.fan_out()
@@ -95,7 +140,55 @@ def evaluate_design_quality(
             high_cross_series_ratio=thresholds.high_cross_series_ratio,
         )
     )
+    findings.extend(
+        _responsibility_candidate_findings(
+            detect_responsibility_candidates(
+                module,
+                minimum_domains=thresholds.responsibility_domains,
+            )
+        )
+    )
     return DesignQualityReport(metrics=metrics, findings=tuple(findings))
+
+
+# {
+#   責務: [
+#     _responsibility_candidate_findings: 責務候補の根拠をreview用findingへ変換する
+#   ],
+#   処理: [
+#     1: 候補ごとに領域名とmethod根拠を整形する,
+#     2: heuristicによる確認候補としてinfo findingを返す
+#   ],
+#   引数: [
+#     candidates: Common IRから抽出した責務候補
+#   ],
+#   戻り値: [
+#     findings: 設計品質レポートへ追加する確認候補
+#   ]
+# }
+def _responsibility_candidate_findings(
+    candidates: tuple[ResponsibilityCandidate, ...],
+) -> list[DesignFinding]:
+    findings: list[DesignFinding] = []
+    for candidate in candidates:
+        # Findingの根拠に分類領域と元のmethod名を残し、手動確認を可能にする。
+        evidence = "; ".join(
+            f"{item.domain}: {', '.join(item.methods)}" for item in candidate.evidence
+        )
+        findings.append(
+            DesignFinding(
+                code="responsibility-overload-candidate",
+                severity="info",
+                subject=f"{candidate.class_name} (line {candidate.line})",
+                evidence=evidence,
+                interpretation="The class may span multiple responsibility domains.",
+                note=(
+                    "This candidate is inferred from method names only; review the "
+                    "class context before changing its design."
+                ),
+            )
+        )
+    return findings
 
 
 def _scc_metrics(
@@ -126,8 +219,12 @@ def _partition_metrics(
         DesignMetric("max_partition_depth", partition.max_partition_depth, scope),
         DesignMetric("shared_node_count", partition.shared_node_count, scope),
         DesignMetric("shared_node_ratio", partition.shared_node_ratio, scope),
-        DesignMetric("cross_series_edge_count", partition.cross_series_edge_count, scope),
-        DesignMetric("cross_series_edge_ratio", partition.cross_series_edge_ratio, scope),
+        DesignMetric(
+            "cross_series_edge_count", partition.cross_series_edge_count, scope
+        ),
+        DesignMetric(
+            "cross_series_edge_ratio", partition.cross_series_edge_ratio, scope
+        ),
     )
 
 
