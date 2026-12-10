@@ -30,6 +30,7 @@ def test_python_relation_analyzers_match_shared_go_migration_golden():
                 tuple(pair) for pair in item.get("parameter_types", ())
             ),
             return_type=item.get("return_type"),
+            type_name=item.get("type_name"),
         )
         for item in common_ir["entities"]
     ]

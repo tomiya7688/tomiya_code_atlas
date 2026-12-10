@@ -104,7 +104,8 @@ def build_class_relation_graph(module: ModuleIR) -> ClassRelationGraph:
 
     for entity in module.entities:
         if (
-            entity.kind not in {EntityKind.METHOD, EntityKind.FIELD}
+            entity.kind
+            not in {EntityKind.METHOD, EntityKind.FIELD, EntityKind.PROPERTY}
             or not entity.parent
         ):
             continue
