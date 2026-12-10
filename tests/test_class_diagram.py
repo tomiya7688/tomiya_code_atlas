@@ -83,6 +83,30 @@ class Service(Base):
     assert dependency_calls.count == 3
 
 
+def test_class_relation_graph_normalizes_wrapped_types_and_same_named_methods():
+    graph = build_class_relation_graph(
+        _module(
+            """
+class Dependency:
+    def Dependency(self): pass
+class Service:
+    def run(self, pointer: Dependency, forward: '* *Dependency'):
+        Dependency()
+        Dependency.Dependency()
+        pointer.Dependency()
+        module.Dependency()
+"""
+        )
+    )
+
+    edges = {(edge.callee, edge.relation, edge.count) for edge in graph.edges}
+    assert ("Dependency", "type_reference", 2) in edges
+    assert ("Dependency", "instantiation", 2) in edges
+    assert ("Dependency", "method_call", 2) in edges
+    assert graph.fan_out()["Service"] == 1
+    assert graph.incoming_call_count["Dependency"] == 4
+
+
 def test_class_diagram_uses_shared_partition_for_high_fan_in_class():
     bundle = build_class_diagram_bundle(
         _module(

@@ -37,7 +37,8 @@ class ClassRelationGraph:
         return counts
 
     def _plain_graph(self) -> CallGraph:
-        return CallGraph([CallEdge(edge.caller, edge.callee) for edge in self.edges])
+        pairs = dict.fromkeys((edge.caller, edge.callee) for edge in self.edges)
+        return CallGraph([CallEdge(caller, callee) for caller, callee in pairs])
 
     def fan_in(self) -> dict[str, int]:
         counts = self._plain_graph().fan_in()
@@ -59,7 +60,28 @@ def build_class_relation_graph(module: ModuleIR) -> ClassRelationGraph:
     for name in known:
         simple.setdefault(name.rsplit(".", 1)[-1], []).append(name)
 
+    method_names = {
+        (entity.parent, entity.name)
+        for entity in module.entities
+        if entity.kind is EntityKind.METHOD and entity.parent in known
+    }
+
+    def normalize_type_name(reference: str) -> str:
+        """Remove parser-preserved wrappers around a direct named type reference."""
+        value = reference.strip()
+        while True:
+            value = value.strip()
+            if value.startswith("*"):
+                value = value[1:]
+                continue
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+                value = value[1:-1]
+                continue
+            break
+        return value
+
     def resolve(reference: str) -> str | None:
+        reference = normalize_type_name(reference)
         if reference in known:
             return reference
         parts = reference.split(".")
@@ -128,15 +150,24 @@ def build_class_relation_graph(module: ModuleIR) -> ClassRelationGraph:
         for call in entity.call_sequence or entity.calls:
             target = resolve(call)
             called_name = call.rsplit(".", 1)[-1]
+            receiver_name, separator, _ = call.rpartition(".")
+            receiver_class = resolve(receiver_name) if separator else None
+            if receiver_class is None and separator:
+                receiver_type = parameter_types.get(receiver_name.split(".", 1)[0])
+                receiver_class = resolve(receiver_type) if receiver_type else None
+            if target is None:
+                target = receiver_class
             target_name = target.rsplit(".", 1)[-1] if target else ""
+            declared_method_call = (
+                target is not None
+                and (target, called_name) in method_names
+                and receiver_class == target
+            )
             relation = (
                 "instantiation"
-                if target and called_name == target_name
+                if target and called_name == target_name and not declared_method_call
                 else "method_call"
             )
-            if target is None and "." in call:
-                receiver_type = parameter_types.get(call.split(".", 1)[0])
-                target = resolve(receiver_type) if receiver_type else None
             if target:
                 add(entity.parent, target, relation)
 

@@ -71,6 +71,7 @@ func BuildClassRelationGraph(module commonir.Module) ClassRelationGraph {
 	}
 	// 完全名を優先し、部分名は一意に一致するclassだけ解決します。
 	resolve := func(reference string) string {
+		reference = normalizeClassReference(reference)
 		if _, exists := known[reference]; exists {
 			return reference
 		}
@@ -108,6 +109,14 @@ func BuildClassRelationGraph(module commonir.Module) ClassRelationGraph {
 		graph.edges = append(graph.edges, ClassRelationEdge{
 			Caller: source, Callee: target, Relation: relation, Count: 1,
 		})
+	}
+	declaredMethods := make(map[[2]string]struct{})
+	for _, entity := range module.Entities {
+		if entity.Kind == "method" && entity.Parent != nil {
+			if _, parentIsClass := known[*entity.Parent]; parentIsClass {
+				declaredMethods[[2]string{*entity.Parent, entity.Name}] = struct{}{}
+			}
+		}
 	}
 	// base classはproject外でも参照事実としてnodeとedgeを保持します。
 	for _, entity := range classes {
@@ -152,12 +161,37 @@ func BuildClassRelationGraph(module commonir.Module) ClassRelationGraph {
 		if len(calls) == 0 {
 			calls = entity.Calls
 		}
-		for _, call := range calls {
+		resolvedByIndex := resolvedCallsBySequenceIndex(entity, len(calls))
+		for callIndex, call := range calls {
 			target := resolve(call)
 			calledName := simpleName(call)
+			parts := strings.Split(call, ".")
+			receiverClass := ""
+			if len(parts) > 1 {
+				receiverName := strings.Join(parts[:len(parts)-1], ".")
+				receiverClass = resolve(receiverName)
+				if receiverClass == "" {
+					for _, pair := range entity.ParameterTypes {
+						if len(pair) == 2 && pair[0] == parts[0] {
+							receiverClass = resolve(pair[1])
+							break
+						}
+					}
+				}
+			}
 			relation := "method_call"
+			resolvedMethodCall := false
+			resolvedCallKnown := false
+			if resolved, exists := resolvedByIndex[callIndex]; exists {
+				resolvedCallKnown = true
+				resolvedMethodCall = isResolvedMethodCall(resolved, target, calledName, resolve)
+			}
+			_, declaredMethod := declaredMethods[[2]string{target, calledName}]
+			declaredMethodCall := declaredMethod && receiverClass == target
 			if target != "" && calledName == simpleName(target) {
-				relation = "instantiation"
+				if !resolvedMethodCall && !declaredMethodCall && (resolvedCallKnown || len(entity.ResolvedCalls) == 0) {
+					relation = "instantiation"
+				}
 			}
 			if target == "" && strings.Contains(call, ".") {
 				receiver := strings.SplitN(call, ".", 2)[0]
@@ -174,6 +208,76 @@ func BuildClassRelationGraph(module commonir.Module) ClassRelationGraph {
 		}
 	}
 	return graph
+}
+
+//	{
+//	  責務: [resolvedCallsBySequenceIndex: call sequence位置と解決済みcallを対応させる]
+//	  処理: [位置情報がなければ長さが一致する場合だけ順序対応を採用する]
+//	  引数: [entity: call facts; sequenceLength: call sequenceの長さ]
+//	  戻り値: [sequence indexごとの解決済みcall]
+//	}
+func resolvedCallsBySequenceIndex(entity commonir.Entity, sequenceLength int) map[int]string {
+	resolved := make(map[int]string)
+	if len(entity.ResolvedCallSequenceIndices) == len(entity.ResolvedCalls) && len(entity.ResolvedCalls) > 0 {
+		for index, sequenceIndex := range entity.ResolvedCallSequenceIndices {
+			if sequenceIndex >= 0 && sequenceIndex < sequenceLength {
+				resolved[sequenceIndex] = entity.ResolvedCalls[index]
+			}
+		}
+		return resolved
+	}
+	if len(entity.ResolvedCallSequenceIndices) == 0 && len(entity.ResolvedCalls) == sequenceLength {
+		for index, call := range entity.ResolvedCalls {
+			resolved[index] = call
+		}
+	}
+	return resolved
+}
+
+//	{
+//	  責務: [normalizeClassReference: Go parser由来の型参照wrapperを除去する]
+//	  処理: [pointerと引用符のwrapperを安定するまで除去する]
+//	  引数: [reference: Common IR上の型参照]
+//	  戻り値: [wrapperを除いた型参照]
+//	}
+func normalizeClassReference(reference string) string {
+	reference = strings.TrimSpace(reference)
+	for {
+		reference = strings.TrimSpace(reference)
+		if strings.HasPrefix(reference, "*") {
+			reference = strings.TrimPrefix(reference, "*")
+			continue
+		}
+		if len(reference) >= 2 && ((reference[0] == '\'' && reference[len(reference)-1] == '\'') || (reference[0] == '"' && reference[len(reference)-1] == '"')) {
+			reference = reference[1 : len(reference)-1]
+			continue
+		}
+		break
+	}
+	return strings.TrimSpace(reference)
+}
+
+//	{
+//	  責務: [isResolvedMethodCall: Go parserの解決済みcallが対象methodを指すか判定する]
+//	  処理: [receiver型とmethod名を読み取り、指定classと比較する]
+//	  引数: [resolved: Go parserのresolved call; owner: 解決済みclass名; name: method名; resolve: class参照の解決関数]
+//	  戻り値: [resolved callがownerのname methodを指す場合true]
+//	}
+func isResolvedMethodCall(resolved, owner, name string, resolve func(string) string) bool {
+	if !strings.HasPrefix(resolved, "func (") {
+		return false
+	}
+	receiverEnd := strings.Index(resolved[len("func ("):], ").")
+	if receiverEnd < 0 {
+		return false
+	}
+	receiver := resolved[len("func (") : len("func (")+receiverEnd]
+	methodSignature := resolved[len("func (")+receiverEnd+2:]
+	methodEnd := strings.IndexByte(methodSignature, '(')
+	if methodEnd < 0 || strings.TrimSpace(methodSignature[:methodEnd]) != name {
+		return false
+	}
+	return resolve(receiver) == owner
 }
 
 // IncomingClassCount returns unique source-class counts across all relations.
@@ -714,8 +818,14 @@ type relationPair struct{ caller, callee string }
 //	}
 func classPairs(edges []ClassRelationEdge) []relationPair {
 	pairs := make([]relationPair, 0, len(edges))
+	seen := make(map[relationPair]struct{}, len(edges))
 	for _, e := range edges {
-		pairs = append(pairs, relationPair{e.Caller, e.Callee})
+		pair := relationPair{e.Caller, e.Callee}
+		if _, exists := seen[pair]; exists {
+			continue
+		}
+		seen[pair] = struct{}{}
+		pairs = append(pairs, pair)
 	}
 	return pairs
 }

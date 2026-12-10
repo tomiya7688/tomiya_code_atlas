@@ -59,7 +59,7 @@ def test_python_relation_analyzers_match_shared_go_migration_golden():
         for edge in classes.edges
     ] == expected["class_edges"]
     assert classes.incoming_class_count["Helper"] == 2
-    assert classes.incoming_call_count["Helper"] == 5
+    assert classes.incoming_call_count["Helper"] == 6
 
     object_graph = build_object_relation_graph(module)
     assert sorted(object_graph.nodes) == expected["object_nodes"]

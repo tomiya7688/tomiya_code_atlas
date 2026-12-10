@@ -4,8 +4,9 @@
     "entities": [
       {"kind": "class", "name": "Base", "line": 1, "end_line": 1},
       {"kind": "class", "name": "Helper", "line": 2, "end_line": 2},
+      {"kind": "method", "name": "Helper", "line": 2, "end_line": 2, "parent": "Helper"},
       {"kind": "class", "name": "Service", "line": 3, "end_line": 4, "bases": ["Base", "Base", "ThirdParty.Root", "Service"]},
-      {"kind": "method", "name": "run", "line": 4, "end_line": 4, "parent": "Service", "calls": ["Helper", "Alpha.Shared", "Shared", "Helper.run"], "call_sequence": ["Helper", "Alpha.Shared", "Shared", "Helper", "Helper.run"], "parameter_types": [["helper", "Helper"]], "return_type": "Base"},
+      {"kind": "method", "name": "run", "line": 4, "end_line": 4, "parent": "Service", "calls": ["Helper", "Alpha.Shared", "Shared", "Helper.run", "Helper.Helper"], "call_sequence": ["Helper", "Alpha.Shared", "Shared", "Helper", "Helper.run", "Helper.Helper"], "parameter_types": [["helper", "Helper"], ["pointer", "*Helper"], ["nested_pointer", "* *Helper"], ["forward", "'Helper'"]], "return_type": "Base"},
       {"kind": "property", "name": "helper", "line": 5, "end_line": 5, "parent": "Service", "type_name": "Helper"},
       {"kind": "class", "name": "Caller", "line": 5, "end_line": 6},
       {"kind": "method", "name": "run", "line": 6, "end_line": 6, "parent": "Caller", "calls": ["Helper"], "call_sequence": ["Helper", "Helper"]},
@@ -33,11 +34,11 @@
     "class_edges": [
       {"caller": "Service", "callee": "Base", "relation": "inheritance", "count": 2},
       {"caller": "Service", "callee": "ThirdParty.Root", "relation": "inheritance", "count": 1},
-      {"caller": "Service", "callee": "Helper", "relation": "type_reference", "count": 2},
+      {"caller": "Service", "callee": "Helper", "relation": "type_reference", "count": 5},
       {"caller": "Service", "callee": "Base", "relation": "type_reference", "count": 1},
       {"caller": "Service", "callee": "Helper", "relation": "instantiation", "count": 2},
       {"caller": "Service", "callee": "Alpha.Shared", "relation": "instantiation", "count": 1},
-      {"caller": "Service", "callee": "Helper", "relation": "method_call", "count": 1},
+      {"caller": "Service", "callee": "Helper", "relation": "method_call", "count": 2},
       {"caller": "Caller", "callee": "Helper", "relation": "instantiation", "count": 2}
     ],
     "object_nodes": ["build:caller", "build:isolated", "build:left", "build:right", "first:duplicate", "second:duplicate"],

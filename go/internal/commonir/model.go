@@ -17,24 +17,25 @@ type Entity struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
 	SourceLocation
-	Indent          int        `json:"indent,omitempty"`
-	Parent          *string    `json:"parent,omitempty"`
-	Docstring       *string    `json:"docstring,omitempty"`
-	Parameters      []string   `json:"parameters,omitempty"`
-	Decorators      []string   `json:"decorators,omitempty"`
-	Calls           []string   `json:"calls,omitempty"`
-	CallSequence    []string   `json:"call_sequence,omitempty"`
-	Visibility      string     `json:"visibility,omitempty"`
-	Bases           []string   `json:"bases,omitempty"`
-	DeclarationKind *string    `json:"declaration_kind,omitempty"`
-	TypeParameters  []string   `json:"type_parameters,omitempty"`
-	TypeConstraints []string   `json:"type_constraints,omitempty"`
-	ResolvedCalls   []string   `json:"resolved_calls,omitempty"`
-	SymbolID        *string    `json:"symbol_id,omitempty"`
-	IsAsync         bool       `json:"is_async,omitempty"`
-	ParameterTypes  [][]string `json:"parameter_types,omitempty"`
-	ReturnType      *string    `json:"return_type,omitempty"`
-	TypeName        *string    `json:"type_name,omitempty"`
+	Indent                      int        `json:"indent,omitempty"`
+	Parent                      *string    `json:"parent,omitempty"`
+	Docstring                   *string    `json:"docstring,omitempty"`
+	Parameters                  []string   `json:"parameters,omitempty"`
+	Decorators                  []string   `json:"decorators,omitempty"`
+	Calls                       []string   `json:"calls,omitempty"`
+	CallSequence                []string   `json:"call_sequence,omitempty"`
+	Visibility                  string     `json:"visibility,omitempty"`
+	Bases                       []string   `json:"bases,omitempty"`
+	DeclarationKind             *string    `json:"declaration_kind,omitempty"`
+	TypeParameters              []string   `json:"type_parameters,omitempty"`
+	TypeConstraints             []string   `json:"type_constraints,omitempty"`
+	ResolvedCalls               []string   `json:"resolved_calls,omitempty"`
+	ResolvedCallSequenceIndices []int      `json:"resolved_call_sequence_indices,omitempty"`
+	SymbolID                    *string    `json:"symbol_id,omitempty"`
+	IsAsync                     bool       `json:"is_async,omitempty"`
+	ParameterTypes              [][]string `json:"parameter_types,omitempty"`
+	ReturnType                  *string    `json:"return_type,omitempty"`
+	TypeName                    *string    `json:"type_name,omitempty"`
 }
 
 // ObjectInstance is a passive object construction/reference fact.
