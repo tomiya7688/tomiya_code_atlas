@@ -69,6 +69,56 @@ def test_application_service_generates_and_saves_partitioned_responsibility_tabl
         assert "| Class | Responsibility |" in paths[0].read_text(encoding="utf-8")
 
 
+def test_partitioned_responsibility_markdown_and_csv_are_deterministic(tmp_path):
+    source = tmp_path / "sample.py"
+    source.write_text(
+        """class Shared: pass
+class First:
+    def run(self): Shared()
+class Second:
+    def run(self): Shared()
+class Isolated: pass
+""",
+        encoding="utf-8",
+    )
+    service = ApplicationService()
+    request = SourceAnalysisRequest(source, "python")
+
+    for output_format, header in (
+        ("markdown", "| Class | Responsibility |"),
+        ("csv", "Class,Responsibility"),
+    ):
+        first = service.generate_responsibility_tables(
+            request,
+            fan_in_threshold=2,
+            output_format=output_format,
+        )
+        second = service.generate_responsibility_tables(
+            request,
+            fan_in_threshold=2,
+            output_format=output_format,
+        )
+
+        first_outputs = tuple(
+            (item.name, item.content, item.format, item.relative_dir)
+            for item in first.outputs
+        )
+        second_outputs = tuple(
+            (item.name, item.content, item.format, item.relative_dir)
+            for item in second.outputs
+        )
+        assert first_outputs == second_outputs
+        assert len(first.outputs) == 4
+        assert all(item.format == output_format for item in first.outputs)
+        assert all(item.content.splitlines()[0] == header for item in first.outputs)
+        assert first.statistics["shared_node_count"] == 1
+        shared_tables = [
+            item for item in first.outputs if item.name.startswith("shared_")
+        ]
+        assert len(shared_tables) == 1
+        assert "Shared" in shared_tables[0].content
+
+
 def test_application_service_generates_and_saves_partitioned_class_diagrams():
     with TemporaryDirectory() as folder:
         root = Path(folder)
@@ -83,7 +133,9 @@ def test_application_service_generates_and_saves_partitioned_class_diagrams():
             SourceAnalysisRequest(source, "python"),
             fan_in_threshold=3,
         )
-        paths = service.save_diagram_set(root / "output", result, category="class_diagrams")
+        paths = service.save_diagram_set(
+            root / "output", result, category="class_diagrams"
+        )
 
         assert result.outputs
         assert all(output.format == "mermaid" for output in result.outputs)
@@ -105,8 +157,12 @@ def test_application_service_generates_and_saves_object_diagrams():
         )
         service = ApplicationService()
 
-        result = service.generate_object_diagrams(SourceAnalysisRequest(source, "python"))
-        paths = service.save_diagram_set(root / "output", result, category="object_diagrams")
+        result = service.generate_object_diagrams(
+            SourceAnalysisRequest(source, "python")
+        )
+        paths = service.save_diagram_set(
+            root / "output", result, category="object_diagrams"
+        )
 
         assert result.outputs
         assert all(output.format == "mermaid" for output in result.outputs)
@@ -133,7 +189,9 @@ def test_application_service_generates_and_saves_sequence_diagrams():
             SourceAnalysisRequest(source, "python"),
             max_depth=4,
         )
-        paths = service.save_diagram_set(root / "output", result, category="sequence_diagrams")
+        paths = service.save_diagram_set(
+            root / "output", result, category="sequence_diagrams"
+        )
 
         assert result.outputs
         assert all(output.format == "mermaid" for output in result.outputs)
