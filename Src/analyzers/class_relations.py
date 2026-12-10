@@ -14,12 +14,27 @@ class ClassRelationEdge:
     caller: str
     callee: str
     relation: str
+    count: int = 1
 
 
 @dataclass(slots=True)
 class ClassRelationGraph:
     nodes: set[str]
     edges: list[ClassRelationEdge]
+
+    @property
+    def incoming_class_count(self) -> dict[str, int]:
+        """Return unique caller-class counts, independent of relation counts."""
+        return self.fan_in()
+
+    @property
+    def incoming_call_count(self) -> dict[str, int]:
+        """Return invocation totals without counting type or inheritance edges."""
+        counts = {node: 0 for node in self.nodes}
+        for edge in self.edges:
+            if edge.relation in {"instantiation", "method_call"}:
+                counts[edge.callee] = counts.get(edge.callee, 0) + edge.count
+        return counts
 
     def _plain_graph(self) -> CallGraph:
         return CallGraph([CallEdge(edge.caller, edge.callee) for edge in self.edges])
@@ -58,16 +73,25 @@ def build_class_relation_graph(module: ModuleIR) -> ClassRelationGraph:
         return None
 
     edges: list[ClassRelationEdge] = []
-    seen: set[tuple[str, str, str]] = set()
+    edge_positions: dict[tuple[str, str, str], int] = {}
     external_nodes: set[str] = set()
 
-    def add(source: str, target: str, relation: str) -> None:
+    def add(source: str, target: str, relation: str, count: int = 1) -> None:
         if source == target:
             return
         key = (source, target, relation)
-        if key not in seen:
-            seen.add(key)
-            edges.append(ClassRelationEdge(source, target, relation))
+        position = edge_positions.get(key)
+        if position is None:
+            edge_positions[key] = len(edges)
+            edges.append(ClassRelationEdge(source, target, relation, count))
+            return
+        previous = edges[position]
+        edges[position] = ClassRelationEdge(
+            source,
+            target,
+            relation,
+            previous.count + count,
+        )
 
     for entity in class_entities:
         source = qualified_name(entity)
@@ -79,13 +103,40 @@ def build_class_relation_graph(module: ModuleIR) -> ClassRelationGraph:
                 add(source, target, "inheritance")
 
     for entity in module.entities:
-        if entity.kind is not EntityKind.METHOD or not entity.parent:
+        if (
+            entity.kind not in {EntityKind.METHOD, EntityKind.FIELD}
+            or not entity.parent
+        ):
             continue
         if entity.parent not in known:
             continue
-        for call in entity.calls:
-            target = resolve(call)
+
+        type_names = [type_name for _, type_name in entity.parameter_types]
+        if entity.return_type:
+            type_names.append(entity.return_type)
+        if entity.type_name:
+            type_names.append(entity.type_name)
+        for type_name in type_names:
+            target = resolve(type_name)
             if target:
-                add(entity.parent, target, "uses")
+                add(entity.parent, target, "type_reference")
+
+        if entity.kind is not EntityKind.METHOD:
+            continue
+        parameter_types = dict(entity.parameter_types)
+        for call in entity.call_sequence or entity.calls:
+            target = resolve(call)
+            called_name = call.rsplit(".", 1)[-1]
+            target_name = target.rsplit(".", 1)[-1] if target else ""
+            relation = (
+                "instantiation"
+                if target and called_name == target_name
+                else "method_call"
+            )
+            if target is None and "." in call:
+                receiver_type = parameter_types.get(call.split(".", 1)[0])
+                target = resolve(receiver_type) if receiver_type else None
+            if target:
+                add(entity.parent, target, relation)
 
     return ClassRelationGraph(set(known) | external_nodes, edges)

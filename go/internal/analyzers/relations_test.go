@@ -48,6 +48,12 @@ func TestClassObjectAndComponentRelationsMatchSharedGolden(t *testing.T) {
 	if !reflect.DeepEqual(classGraph.Edges(), fixture.Expected.ClassEdges) {
 		t.Fatalf("class edges = %#v", classGraph.Edges())
 	}
+	if got := classGraph.IncomingClassCount()["Helper"]; got != 2 {
+		t.Fatalf("Helper incoming classes = %d, want 2", got)
+	}
+	if got := classGraph.IncomingCallCount()["Helper"]; got != 5 {
+		t.Fatalf("Helper incoming calls = %d, want 5", got)
+	}
 
 	objectGraph := BuildObjectRelationGraph(fixture.CommonIR)
 	if !reflect.DeepEqual(objectGraph.Nodes(), fixture.Expected.ObjectNodes) {
@@ -84,4 +90,3 @@ func TestClassObjectAndComponentRelationsMatchSharedGolden(t *testing.T) {
 		t.Fatalf("component cycles = %#v", componentGraph.Cycles())
 	}
 }
-
