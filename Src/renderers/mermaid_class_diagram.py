@@ -13,6 +13,12 @@ _VISIBILITY_PREFIX = {
     "private": "-",
     "unspecified": "~",
 }
+_RELATION_LABELS = {
+    "instantiation": "creates",
+    "method_call": "calls",
+    "type_reference": "typed as",
+    "uses": "uses",
+}
 
 
 def render_class_diagram(diagram: ClassDiagram) -> str:
@@ -38,7 +44,8 @@ def render_class_diagram(diagram: ClassDiagram) -> str:
         if relation.kind == "inheritance":
             lines.append(f"    {target} <|-- {source}")
         else:
-            lines.append(f"    {source} --> {target} : uses")
+            label = _RELATION_LABELS.get(relation.kind, "uses")
+            lines.append(f"    {source} --> {target} : {label}")
 
     return "\n".join(lines) + "\n"
 

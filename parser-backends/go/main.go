@@ -294,7 +294,7 @@ func functionEntity(fset *token.FileSet, declaration *ast.FuncDecl, info *types.
 	if object := info.Defs[declaration.Name]; object != nil {
 		method.SymbolID = stringPointer(types.ObjectString(object, packageQualifier))
 	}
-	method.Calls, method.CallSequence, method.ResolvedCalls = callsInBody(declaration.Body, info)
+	method.Calls, method.CallSequence, method.ResolvedCalls, method.ResolvedCallSequenceIndices = callsInBody(declaration.Body, info)
 	return method
 }
 
@@ -349,11 +349,12 @@ func setSignature(target *commonir.Entity, fset *token.FileSet, signature *ast.F
 	}
 }
 
-func callsInBody(body *ast.BlockStmt, info *types.Info) ([]string, []string, []string) {
+func callsInBody(body *ast.BlockStmt, info *types.Info) ([]string, []string, []string, []int) {
 	var calls, sequence, resolved []string
+	var resolvedIndices []int
 	seenCalls := map[string]struct{}{}
 	if body == nil {
-		return calls, sequence, resolved
+		return calls, sequence, resolved, resolvedIndices
 	}
 	ast.Inspect(body, func(node ast.Node) bool {
 		if _, ok := node.(*ast.FuncLit); ok {
@@ -374,10 +375,11 @@ func callsInBody(body *ast.BlockStmt, info *types.Info) ([]string, []string, []s
 		object := calledObject(call.Fun, info)
 		if object != nil {
 			resolved = append(resolved, types.ObjectString(object, packageQualifier))
+			resolvedIndices = append(resolvedIndices, len(sequence)-1)
 		}
 		return true
 	})
-	return calls, sequence, resolved
+	return calls, sequence, resolved, resolvedIndices
 }
 
 func callName(expression ast.Expr) string {

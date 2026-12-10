@@ -19,6 +19,8 @@ from Src.models.class_diagram import (
 )
 from Src.models.output_layout import OutputPlacement
 
+_USE_RELATIONS = frozenset({"uses", "type_reference", "instantiation", "method_call"})
+
 
 @dataclass(frozen=True, slots=True)
 class ClassDiagramOptions:
@@ -60,7 +62,10 @@ def build_class_diagram_bundle(
         edge
         for edge in graph.edges
         if (edge.relation != "inheritance" or options.include_inheritance)
-        and (edge.relation != "uses" or options.include_uses)
+        and (
+            edge.relation == "inheritance"
+            or (edge.relation in _USE_RELATIONS and options.include_uses)
+        )
     ]
 
     def node_model(name: str) -> ClassNode:

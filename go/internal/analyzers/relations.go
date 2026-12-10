@@ -9,23 +9,29 @@ import (
 
 //	{
 //	  責務: [
-//	    ClassRelationEdge: class間の継承または解決済み利用関係を表す
+//	    ClassRelationEdge: 解決済みclass間関係の種類と発生回数を表す
 //	  ]
 //	  フィールド: [
 //	    Caller: relation元のclass名
 //	    Callee: relation先のclass名
-//	    Relation: inheritanceまたはuses
+//	    Relation: inheritance、type_reference、instantiation、method_callのいずれか
+//	    Count: 同じ元・先・種類の関係が観測された回数
 //	  ]
 //	}
-type ClassRelationEdge struct{ Caller, Callee, Relation string }
+type ClassRelationEdge struct {
+	Caller   string `json:"caller"`
+	Callee   string `json:"callee"`
+	Relation string `json:"relation"`
+	Count    int    `json:"count"`
+}
 
 //	{
 //	  責務: [
-//	    ClassRelationGraph: Common IRから解決したclass間relationを保持する
+//	    ClassRelationGraph: Common IRから解決したclass間関係と集計を保持する
 //	  ]
 //	  フィールド: [
 //	    nodes: project内classと、参照されたexternal base class
-//	    edges: 継承と解決済みclass利用のrelation
+//	    edges: 継承、型参照、生成、method callの関係
 //	  ]
 //	}
 type ClassRelationGraph struct {
@@ -35,18 +41,18 @@ type ClassRelationGraph struct {
 
 //	{
 //	  責務: [
-//	    BuildClassRelationGraph: Common IRからclass継承と解決済み利用relationを構築する
+//	    BuildClassRelationGraph: Common IRからclass関係と統計を構築する
 //	  ]
 //	  処理: [
 //	    1: class宣言を完全名と単純名で索引化する
-//	    2: base class参照とmethod内callを既知classへ解決する
-//	    3: external baseをnodeとして保ち、重複edgeを除いて返す
+//	    2: 継承、型参照、method内の生成とmethod callをclassへ解決する
+//	    3: 同種関係を集約し、参照元class数と呼び出し回数を別々に返す
 //	  ]
 //	  引数: [
-//	    module: class宣言、base、method callを持つCommon IR
+//	    module: class宣言、型情報、method callを持つCommon IR
 //	  ]
 //	  戻り値: [
-//	    ClassRelationGraph: 既知class、external base、重複を除いたrelation
+//	    ClassRelationGraph: class間関係とincoming class/call統計
 //	  ]
 //	}
 func BuildClassRelationGraph(module commonir.Module) ClassRelationGraph {
@@ -65,6 +71,7 @@ func BuildClassRelationGraph(module commonir.Module) ClassRelationGraph {
 	}
 	// 完全名を優先し、部分名は一意に一致するclassだけ解決します。
 	resolve := func(reference string) string {
+		reference = normalizeClassReference(reference)
 		if _, exists := known[reference]; exists {
 			return reference
 		}
@@ -85,7 +92,7 @@ func BuildClassRelationGraph(module commonir.Module) ClassRelationGraph {
 	for name := range known {
 		graph.nodes[name] = struct{}{}
 	}
-	seen := make(map[ClassRelationEdge]struct{})
+	edgePositions := make(map[[3]string]int)
 	add := func(source, target, relation string, includeExternal bool) {
 		if target == "" || source == target {
 			return
@@ -93,12 +100,23 @@ func BuildClassRelationGraph(module commonir.Module) ClassRelationGraph {
 		if includeExternal {
 			graph.nodes[target] = struct{}{}
 		}
-		edge := ClassRelationEdge{Caller: source, Callee: target, Relation: relation}
-		if _, exists := seen[edge]; exists {
+		key := [3]string{source, target, relation}
+		if position, exists := edgePositions[key]; exists {
+			graph.edges[position].Count++
 			return
 		}
-		seen[edge] = struct{}{}
-		graph.edges = append(graph.edges, edge)
+		edgePositions[key] = len(graph.edges)
+		graph.edges = append(graph.edges, ClassRelationEdge{
+			Caller: source, Callee: target, Relation: relation, Count: 1,
+		})
+	}
+	declaredMethods := make(map[[2]string]struct{})
+	for _, entity := range module.Entities {
+		if entity.Kind == "method" && entity.Parent != nil {
+			if _, parentIsClass := known[*entity.Parent]; parentIsClass {
+				declaredMethods[[2]string{*entity.Parent, entity.Name}] = struct{}{}
+			}
+		}
 	}
 	// base classはproject外でも参照事実としてnodeとedgeを保持します。
 	for _, entity := range classes {
@@ -111,21 +129,174 @@ func BuildClassRelationGraph(module commonir.Module) ClassRelationGraph {
 			add(source, target, "inheritance", true)
 		}
 	}
-	// method callはowner classが既知で、calleeも一意に解決できる場合だけ追加します。
+	// 型宣言と呼び出しを分類し、回数と参照元class数を別に保持します。
 	for _, entity := range module.Entities {
-		if entity.Kind != "method" || entity.Parent == nil {
+		if entity.Parent == nil {
 			continue
 		}
 		if _, ownerKnown := known[*entity.Parent]; !ownerKnown {
 			continue
 		}
-		for _, call := range entity.Calls {
-			if target := resolve(call); target != "" {
-				add(*entity.Parent, target, "uses", false)
+		for _, pair := range entity.ParameterTypes {
+			if len(pair) == 2 {
+				if target := resolve(pair[1]); target != "" {
+					add(*entity.Parent, target, "type_reference", false)
+				}
+			}
+		}
+		if entity.ReturnType != nil {
+			if target := resolve(*entity.ReturnType); target != "" {
+				add(*entity.Parent, target, "type_reference", false)
+			}
+		}
+		if entity.TypeName != nil {
+			if target := resolve(*entity.TypeName); target != "" {
+				add(*entity.Parent, target, "type_reference", false)
+			}
+		}
+		if entity.Kind != "method" {
+			continue
+		}
+		calls := entity.CallSequence
+		if len(calls) == 0 {
+			calls = entity.Calls
+		}
+		resolvedByIndex := resolvedCallsBySequenceIndex(entity, len(calls))
+		for callIndex, call := range calls {
+			target := resolve(call)
+			calledName := simpleName(call)
+			parts := strings.Split(call, ".")
+			receiverClass := ""
+			if len(parts) > 1 {
+				receiverName := strings.Join(parts[:len(parts)-1], ".")
+				receiverClass = resolve(receiverName)
+				if receiverClass == "" {
+					for _, pair := range entity.ParameterTypes {
+						if len(pair) == 2 && pair[0] == parts[0] {
+							receiverClass = resolve(pair[1])
+							break
+						}
+					}
+				}
+			}
+			relation := "method_call"
+			resolvedMethodCall := false
+			resolvedCallKnown := false
+			if resolved, exists := resolvedByIndex[callIndex]; exists {
+				resolvedCallKnown = true
+				resolvedMethodCall = isResolvedMethodCall(resolved, target, calledName, resolve)
+			}
+			_, declaredMethod := declaredMethods[[2]string{target, calledName}]
+			declaredMethodCall := declaredMethod && receiverClass == target
+			if target != "" && calledName == simpleName(target) {
+				if !resolvedMethodCall && !declaredMethodCall && (resolvedCallKnown || len(entity.ResolvedCalls) == 0) {
+					relation = "instantiation"
+				}
+			}
+			if target == "" && strings.Contains(call, ".") {
+				receiver := strings.SplitN(call, ".", 2)[0]
+				for _, pair := range entity.ParameterTypes {
+					if len(pair) == 2 && pair[0] == receiver {
+						target = resolve(pair[1])
+						break
+					}
+				}
+			}
+			if target != "" {
+				add(*entity.Parent, target, relation, false)
 			}
 		}
 	}
 	return graph
+}
+
+//	{
+//	  責務: [resolvedCallsBySequenceIndex: call sequence位置と解決済みcallを対応させる]
+//	  処理: [位置情報がなければ長さが一致する場合だけ順序対応を採用する]
+//	  引数: [entity: call facts; sequenceLength: call sequenceの長さ]
+//	  戻り値: [sequence indexごとの解決済みcall]
+//	}
+func resolvedCallsBySequenceIndex(entity commonir.Entity, sequenceLength int) map[int]string {
+	resolved := make(map[int]string)
+	if len(entity.ResolvedCallSequenceIndices) == len(entity.ResolvedCalls) && len(entity.ResolvedCalls) > 0 {
+		for index, sequenceIndex := range entity.ResolvedCallSequenceIndices {
+			if sequenceIndex >= 0 && sequenceIndex < sequenceLength {
+				resolved[sequenceIndex] = entity.ResolvedCalls[index]
+			}
+		}
+		return resolved
+	}
+	if len(entity.ResolvedCallSequenceIndices) == 0 && len(entity.ResolvedCalls) == sequenceLength {
+		for index, call := range entity.ResolvedCalls {
+			resolved[index] = call
+		}
+	}
+	return resolved
+}
+
+//	{
+//	  責務: [normalizeClassReference: Go parser由来の型参照wrapperを除去する]
+//	  処理: [pointerと引用符のwrapperを安定するまで除去する]
+//	  引数: [reference: Common IR上の型参照]
+//	  戻り値: [wrapperを除いた型参照]
+//	}
+func normalizeClassReference(reference string) string {
+	reference = strings.TrimSpace(reference)
+	for {
+		reference = strings.TrimSpace(reference)
+		if strings.HasPrefix(reference, "*") {
+			reference = strings.TrimPrefix(reference, "*")
+			continue
+		}
+		if len(reference) >= 2 && ((reference[0] == '\'' && reference[len(reference)-1] == '\'') || (reference[0] == '"' && reference[len(reference)-1] == '"')) {
+			reference = reference[1 : len(reference)-1]
+			continue
+		}
+		break
+	}
+	return strings.TrimSpace(reference)
+}
+
+//	{
+//	  責務: [isResolvedMethodCall: Go parserの解決済みcallが対象methodを指すか判定する]
+//	  処理: [receiver型とmethod名を読み取り、指定classと比較する]
+//	  引数: [resolved: Go parserのresolved call; owner: 解決済みclass名; name: method名; resolve: class参照の解決関数]
+//	  戻り値: [resolved callがownerのname methodを指す場合true]
+//	}
+func isResolvedMethodCall(resolved, owner, name string, resolve func(string) string) bool {
+	if !strings.HasPrefix(resolved, "func (") {
+		return false
+	}
+	receiverEnd := strings.Index(resolved[len("func ("):], ").")
+	if receiverEnd < 0 {
+		return false
+	}
+	receiver := resolved[len("func (") : len("func (")+receiverEnd]
+	methodSignature := resolved[len("func (")+receiverEnd+2:]
+	methodEnd := strings.IndexByte(methodSignature, '(')
+	if methodEnd < 0 || strings.TrimSpace(methodSignature[:methodEnd]) != name {
+		return false
+	}
+	return resolve(receiver) == owner
+}
+
+// IncomingClassCount returns unique source-class counts across all relations.
+func (graph ClassRelationGraph) IncomingClassCount() map[string]int {
+	return graph.FanIn()
+}
+
+// IncomingCallCount returns constructor and method invocation totals per class.
+func (graph ClassRelationGraph) IncomingCallCount() map[string]int {
+	counts := make(map[string]int, len(graph.nodes))
+	for node := range graph.nodes {
+		counts[node] = 0
+	}
+	for _, edge := range graph.edges {
+		if edge.Relation == "instantiation" || edge.Relation == "method_call" {
+			counts[edge.Callee] += edge.Count
+		}
+	}
+	return counts
 }
 
 //	{
@@ -647,11 +818,18 @@ type relationPair struct{ caller, callee string }
 //	}
 func classPairs(edges []ClassRelationEdge) []relationPair {
 	pairs := make([]relationPair, 0, len(edges))
+	seen := make(map[relationPair]struct{}, len(edges))
 	for _, e := range edges {
-		pairs = append(pairs, relationPair{e.Caller, e.Callee})
+		pair := relationPair{e.Caller, e.Callee}
+		if _, exists := seen[pair]; exists {
+			continue
+		}
+		seen[pair] = struct{}{}
+		pairs = append(pairs, pair)
 	}
 	return pairs
 }
+
 //	{
 //	  責務: [
 //	    objectPairs: object relationから共通のnode pairを取り出す
@@ -673,6 +851,7 @@ func objectPairs(edges []ObjectRelationEdge) []relationPair {
 	}
 	return pairs
 }
+
 //	{
 //	  責務: [
 //	    componentPairs: component relationから共通のnode pairを取り出す
@@ -694,6 +873,7 @@ func componentPairs(edges []ComponentDependencyEdge) []relationPair {
 	}
 	return pairs
 }
+
 //	{
 //	  責務: [
 //	    relationFanIn: 各nodeを参照する異なるsource node数を集計する
@@ -724,6 +904,7 @@ func relationFanIn(nodes map[string]struct{}, edges []relationPair) map[string]i
 	}
 	return out
 }
+
 //	{
 //	  責務: [
 //	    relationFanOut: 各nodeから参照する異なるtarget node数を集計する
@@ -754,6 +935,7 @@ func relationFanOut(nodes map[string]struct{}, edges []relationPair) map[string]
 	}
 	return out
 }
+
 //	{
 //	  責務: [
 //	    cyclesForRelations: label付きrelationを共通cycle解析へ渡す
@@ -778,6 +960,7 @@ func cyclesForRelations(nodes map[string]struct{}, edges []relationPair) [][]str
 	graph, _ := NewCallGraph(sortedKeys(nodes), facts)
 	return graph.Cycles()
 }
+
 //	{
 //	  責務: [
 //	    sortedKeys: setのkeyを辞書順に並べて返す
@@ -801,6 +984,7 @@ func sortedKeys(set map[string]struct{}) []string {
 	sort.Strings(keys)
 	return keys
 }
+
 //	{
 //	  責務: [
 //	    simpleName: 修飾名から最後の区切り以降の名前を返す

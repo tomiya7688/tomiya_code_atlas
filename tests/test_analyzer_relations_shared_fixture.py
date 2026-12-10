@@ -10,7 +10,6 @@ from Src.analyzers.ir import CodeEntity, EntityKind, ModuleIR, ObjectInstanceIR
 from Src.analyzers.object_relations import build_object_relation_graph
 from Src.analyzers.package_dependencies import ModuleDependencyUnit
 
-
 FIXTURE = Path(__file__).parent / "fixtures" / "analyzers" / "relations_v1.json"
 
 
@@ -26,6 +25,12 @@ def test_python_relation_analyzers_match_shared_go_migration_golden():
             parent=item.get("parent"),
             bases=tuple(item.get("bases", ())),
             calls=tuple(item.get("calls", ())),
+            call_sequence=tuple(item.get("call_sequence", ())),
+            parameter_types=tuple(
+                tuple(pair) for pair in item.get("parameter_types", ())
+            ),
+            return_type=item.get("return_type"),
+            type_name=item.get("type_name"),
         )
         for item in common_ir["entities"]
     ]
@@ -45,9 +50,16 @@ def test_python_relation_analyzers_match_shared_go_migration_golden():
     classes = build_class_relation_graph(module)
     assert sorted(classes.nodes) == expected["class_nodes"]
     assert [
-        {"caller": edge.caller, "callee": edge.callee, "relation": edge.relation}
+        {
+            "caller": edge.caller,
+            "callee": edge.callee,
+            "relation": edge.relation,
+            "count": edge.count,
+        }
         for edge in classes.edges
     ] == expected["class_edges"]
+    assert classes.incoming_class_count["Helper"] == 2
+    assert classes.incoming_call_count["Helper"] == 6
 
     object_graph = build_object_relation_graph(module)
     assert sorted(object_graph.nodes) == expected["object_nodes"]
@@ -68,9 +80,9 @@ def test_python_relation_analyzers_match_shared_go_migration_golden():
     )
     assert sorted(components.nodes) == expected["component_nodes"]
     assert [
-        {"caller": edge.caller, "callee": edge.callee}
-        for edge in components.edges
+        {"caller": edge.caller, "callee": edge.callee} for edge in components.edges
     ] == expected["component_edges"]
     assert sorted(components.external_nodes) == expected["component_external_nodes"]
-    assert [list(cycle) for cycle in components.cycles()] == expected["component_cycles"]
-
+    assert [list(cycle) for cycle in components.cycles()] == expected[
+        "component_cycles"
+    ]

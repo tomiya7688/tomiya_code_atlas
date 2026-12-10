@@ -35,6 +35,7 @@ func RenderCallGraphMermaid(graph generators.CallGraph, direction string) string
 func callNodeID(name string) string { return "n_" + nonNodeID.ReplaceAllString(name, "_") }
 
 var visibilityPrefix = map[string]string{"public": "+", "protected": "#", "internal": "~", "private": "-", "unspecified": "~"}
+var classRelationLabel = map[string]string{"instantiation": "creates", "method_call": "calls", "type_reference": "typed as", "uses": "uses"}
 
 //	{
 //	  責務: [RenderClassDiagramMermaid: class/member/relation logical modelをMermaid classDiagramへ直列化する]
@@ -80,7 +81,11 @@ func RenderClassDiagramMermaid(diagram generators.ClassDiagram) string {
 		if relation.Kind == "inheritance" {
 			lines = append(lines, fmt.Sprintf("    %s <|-- %s", target, source))
 		} else {
-			lines = append(lines, fmt.Sprintf("    %s --> %s : uses", source, target))
+			label := classRelationLabel[relation.Kind]
+			if label == "" {
+				label = "uses"
+			}
+			lines = append(lines, fmt.Sprintf("    %s --> %s : %s", source, target, label))
 		}
 	}
 	return strings.Join(lines, "\n") + "\n"

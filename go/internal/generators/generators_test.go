@@ -66,6 +66,38 @@ func TestGeneratorInventoryBuildsRendererNeutralModels(t *testing.T) {
 	}
 }
 
+//	{
+//	  責務: [TestClassDiagramUseFilterKeepsInheritanceOnly: 利用関係を無効にすると既知の利用edgeが除外され継承edgeが残ることを検証する]
+//	}
+func TestClassDiagramUseFilterKeepsInheritanceOnly(t *testing.T) {
+	module := commonir.Module{
+		Language: "python",
+		Entities: []commonir.Entity{
+			{Kind: "class", Name: "Base", SourceLocation: commonir.SourceLocation{Line: 1, EndLine: 1}},
+			{Kind: "class", Name: "Dependency", SourceLocation: commonir.SourceLocation{Line: 2, EndLine: 2}},
+			{Kind: "class", Name: "Service", Bases: []string{"Base"}, SourceLocation: commonir.SourceLocation{Line: 3, EndLine: 6}},
+			{Kind: "method", Name: "run", Parent: pointer("Service"), Calls: []string{"Dependency", "Dependency.load"}, CallSequence: []string{"Dependency", "Dependency.load"}, ParameterTypes: [][]string{{"dependency", "Dependency"}}, ReturnType: pointer("Base"), SourceLocation: commonir.SourceLocation{Line: 4, EndLine: 6}},
+		},
+		Imports: []string{}, Diagnostics: []commonir.Diagnostic{},
+	}
+	options := DefaultClassDiagramOptions()
+	options.IncludeUses = false
+	bundle, err := BuildClassDiagramBundle(module, 3, &options)
+	if err != nil {
+		t.Fatalf("BuildClassDiagramBundle() error = %v", err)
+	}
+	for _, diagram := range bundle.Diagrams {
+		for _, relation := range diagram.Relations {
+			if relation.Kind != "inheritance" {
+				t.Fatalf("unexpected relation with use filter disabled: %#v", relation)
+			}
+		}
+	}
+	if len(bundle.Diagrams) == 0 || len(bundle.Diagrams[0].Relations) == 0 {
+		t.Fatalf("inheritance relation was removed: %#v", bundle)
+	}
+}
+
 func TestProjectAndDeploymentGeneratorsBuildFromAnalyzerResults(t *testing.T) {
 	units := []analyzers.ModuleDependencyUnit{
 		{Name: "app.main", CommonIR: commonir.Module{Language: "python", Entities: []commonir.Entity{}, Imports: []string{"data.repo", "requests"}, Diagnostics: []commonir.Diagnostic{}}},

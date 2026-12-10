@@ -53,6 +53,18 @@ type ClassDiagramOptions struct {
 	IncludeUses        bool
 }
 
+//	{
+//	  責務: [isClassUseRelation: 図の利用関係設定で表示する既知の非継承relationを判定する]
+//	}
+func isClassUseRelation(relation string) bool {
+	switch relation {
+	case "uses", "type_reference", "instantiation", "method_call":
+		return true
+	default:
+		return false
+	}
+}
+
 func DefaultClassDiagramOptions() ClassDiagramOptions {
 	return ClassDiagramOptions{true, true, true, true, true, true, true}
 }
@@ -87,7 +99,10 @@ func BuildClassDiagramBundle(module commonir.Module, fanInThreshold int, options
 		if edge.Relation == "inheritance" && !resolvedOptions.IncludeInheritance {
 			continue
 		}
-		if edge.Relation == "uses" && !resolvedOptions.IncludeUses {
+		if isClassUseRelation(edge.Relation) && !resolvedOptions.IncludeUses {
+			continue
+		}
+		if edge.Relation != "inheritance" && !isClassUseRelation(edge.Relation) {
 			continue
 		}
 		visible = append(visible, edge)

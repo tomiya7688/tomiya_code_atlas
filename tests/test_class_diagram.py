@@ -1,6 +1,6 @@
 from Src.analyzers.class_relations import build_class_relation_graph
 from Src.analyzers.ir import Visibility
-from Src.analyzers.ir_queries import classes, qualified_name
+from Src.analyzers.ir_queries import qualified_name
 from Src.generators.class_diagram import ClassDiagramOptions, build_class_diagram_bundle
 from Src.languages.python import PythonLanguageAdapter
 from Src.renderers.mermaid_class_diagram import render_class_diagram
@@ -29,7 +29,7 @@ class _Child(Base):
     assert by_name["_Child.__private"].visibility is Visibility.PRIVATE
 
 
-def test_class_relation_graph_collects_inheritance_and_class_use():
+def test_class_relation_graph_collects_inheritance_and_instantiation():
     graph = build_class_relation_graph(
         _module(
             """
@@ -44,8 +44,67 @@ class Service(Base):
 
     assert {(edge.caller, edge.callee, edge.relation) for edge in graph.edges} == {
         ("Service", "Base", "inheritance"),
-        ("Service", "Helper", "uses"),
+        ("Service", "Helper", "instantiation"),
     }
+
+
+def test_class_relation_graph_separates_incoming_classes_from_call_totals():
+    graph = build_class_relation_graph(
+        _module(
+            """
+class Base: pass
+class Dependency: pass
+class Service(Base):
+    def run(self, dependency: Dependency) -> Base:
+        Dependency()
+        Dependency.load()
+        Dependency.load()
+        dependency.load()
+"""
+        )
+    )
+
+    assert graph.incoming_class_count["Dependency"] == 1
+    assert graph.incoming_call_count["Dependency"] == 4
+    assert graph.incoming_class_count["Base"] == 1
+    assert graph.incoming_call_count["Base"] == 0
+    assert {(edge.caller, edge.callee, edge.relation) for edge in graph.edges} == {
+        ("Service", "Base", "inheritance"),
+        ("Service", "Base", "type_reference"),
+        ("Service", "Dependency", "type_reference"),
+        ("Service", "Dependency", "instantiation"),
+        ("Service", "Dependency", "method_call"),
+    }
+    dependency_calls = next(
+        edge
+        for edge in graph.edges
+        if edge.callee == "Dependency" and edge.relation == "method_call"
+    )
+    assert dependency_calls.count == 3
+
+
+def test_class_relation_graph_normalizes_wrapped_types_and_same_named_methods():
+    graph = build_class_relation_graph(
+        _module(
+            """
+class Dependency:
+    def Dependency(self): pass
+class Service:
+    def run(self, pointer: Dependency, forward: '* *Dependency'):
+        Dependency()
+        Dependency.Dependency()
+        pointer.Dependency()
+        module.Dependency()
+"""
+        )
+    )
+
+    edges = {(edge.callee, edge.relation, edge.count) for edge in graph.edges}
+    assert ("Dependency", "type_reference", 2) in edges
+    assert ("Dependency", "instantiation", 2) in edges
+    assert ("Dependency", "method_call", 2) in edges
+    assert graph.fan_out()["Service"] == 1
+    assert graph.incoming_call_count["Dependency"] == 4
 
 
 def test_class_diagram_uses_shared_partition_for_high_fan_in_class():
@@ -113,3 +172,45 @@ class Child(Base): pass
     assert "<|--" in rendered
     assert '"Base"' in rendered
     assert '"Child"' in rendered
+
+
+def test_mermaid_renderer_preserves_class_relation_kinds():
+    bundle = build_class_diagram_bundle(
+        _module(
+            """
+class Dependency: pass
+class Service:
+    def run(self, dependency: Dependency) -> Dependency:
+        Dependency()
+        Dependency.load()
+"""
+        )
+    )
+
+    rendered = render_class_diagram(bundle.diagrams[0])
+
+    assert ": typed as" in rendered
+    assert ": creates" in rendered
+    assert ": calls" in rendered
+
+
+def test_class_diagram_use_filter_keeps_only_inheritance_when_disabled():
+    bundle = build_class_diagram_bundle(
+        _module(
+            """
+class Base: pass
+class Dependency: pass
+class Service(Base):
+    def run(self, dependency: Dependency) -> Base:
+        Dependency()
+        Dependency.load()
+"""
+        ),
+        options=ClassDiagramOptions(include_uses=False),
+    )
+
+    relations = {
+        relation.kind for diagram in bundle.diagrams for relation in diagram.relations
+    }
+
+    assert relations == {"inheritance"}
