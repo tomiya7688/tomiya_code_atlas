@@ -1,6 +1,7 @@
 package process
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -141,8 +142,60 @@ func TestHelperClientTimesOut(t *testing.T) {
 }
 
 //	{
+//	  責務: [TestHelperClientRejectsOversizedStdout: helperの標準出力が上限を超えた場合にprotocol errorとして拒否することを確認する]
+//	  処理: [1: 上限超過modeでfake helperを起動する, 2: Parseを実行する, 3: 正規化されたprotocol errorを検証する]
+//	  引数: [t: Go test runner]
+//	  戻り値: []
+//	}
+func TestHelperClientRejectsOversizedStdout(t *testing.T) {
+	t.Setenv(helperModeEnvironmentName, "oversized-stdout")
+	client := newTestHelperClient(testHelperResponseTimeout)
+	_, err := client.Parse(context.Background(), "fake-helper", "test-backend", "go", "package demo", nil)
+	var backendError *BackendError
+	if !errors.As(err, &backendError) {
+		t.Fatalf("Parse() error = %v, want BackendError", err)
+	}
+	if backendError.Failure.Kind != "protocol_error" {
+		t.Fatalf("failure kind = %q, want protocol_error", backendError.Failure.Kind)
+	}
+	if backendError.Failure.Message != "Parser helper stdout exceeded the bounded response limit." {
+		t.Fatalf("failure message = %q, want bounded-output diagnostic", backendError.Failure.Message)
+	}
+}
+
+//	{
+//	  責務: [TestHelperClientBoundsStderr: 失敗したhelperの標準error出力を上限内で保持し超過を診断することを確認する]
+//	  処理: [1: 上限超過stderrを出すfake helperを起動する, 2: Parseの失敗を受け取る, 3: 保存量と超過診断を検証する]
+//	  引数: [t: Go test runner]
+//	  戻り値: []
+//	}
+func TestHelperClientBoundsStderr(t *testing.T) {
+	t.Setenv(helperModeEnvironmentName, "oversized-stderr")
+	client := newTestHelperClient(testHelperResponseTimeout)
+	_, err := client.Parse(context.Background(), "fake-helper", "test-backend", "go", "package demo", nil)
+	var backendError *BackendError
+	if !errors.As(err, &backendError) {
+		t.Fatalf("Parse() error = %v, want BackendError", err)
+	}
+	if backendError.Failure.Kind != "failure" {
+		t.Fatalf("failure kind = %q, want failure", backendError.Failure.Kind)
+	}
+	if !strings.HasSuffix(backendError.Failure.Message, "[stderr truncated at helper output limit]") {
+		messageTail := backendError.Failure.Message
+		if len(messageTail) > 64 {
+			messageTail = messageTail[len(messageTail)-64:]
+		}
+		t.Fatalf("failure message does not report stderr truncation: %q", messageTail)
+	}
+	wantMaximum := maxHelperStderrBytes + len("\n[stderr truncated at helper output limit]")
+	if len(backendError.Failure.Message) != wantMaximum {
+		t.Fatalf("failure message length = %d, want %d", len(backendError.Failure.Message), wantMaximum)
+	}
+}
+
+//	{
 //	  責務: [TestHelperClientProcess: 親test processから起動された場合だけprotocol応答を返すfake helper役を提供する]
-//	  処理: [1: helper markerがなければ通常のtestとして戻る, 2: stdin requestをdecodeする, 3: modeに応じてresponse・stderr・exit codeを出す]
+//	  処理: [1: helper markerがなければ通常のtestとして戻る, 2: stdin requestをdecodeする, 3: modeに応じてprotocol responseまたは上限超過出力を返す]
 //	  引数: [t: Go test runner]
 //	  戻り値: []
 //	}
@@ -169,6 +222,14 @@ func TestHelperClientProcess(t *testing.T) {
 	if mode == "invalid-json" {
 		_, _ = os.Stdout.WriteString("{invalid response")
 		os.Exit(0)
+	}
+	if mode == "oversized-stdout" {
+		_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), maxHelperStdoutBytes+1))
+		os.Exit(0)
+	}
+	if mode == "oversized-stderr" {
+		_, _ = os.Stderr.Write(bytes.Repeat([]byte("x"), maxHelperStderrBytes+1))
+		os.Exit(7)
 	}
 
 	response := map[string]any{
